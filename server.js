@@ -3001,6 +3001,93 @@ app.post('/api/admin/ai-posting/generate', checkAdmin, async (req, res) => {
   }
 });
 
+const SCHEDULED_POST_TAG = 'ERBELLO 노트';
+const SCHEDULED_POST_HOUR_UTC = 0; // 09:00 KST
+
+function loadScheduledPostBundle() {
+  try {
+    const data = require('./lib/scheduled-posts-data.json');
+    return Array.isArray(data) ? data : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function titleKey(value) {
+  return String(value || '').replace(/\s+/g, '').toLowerCase();
+}
+
+function scheduledTimeOf(item) {
+  const meta = splitPostContent(item && item.detail_text || '').meta || {};
+  const time = Date.parse(meta.scheduled_at || '');
+  return Number.isFinite(time) ? time : 0;
+}
+
+async function scheduledPostPlan() {
+  const bundle = loadScheduledPostBundle();
+  const rows = await store.listArtifacts({ includePrivateDetails:true });
+  const existing = new Set((rows || []).map(item => titleKey(item.title)));
+  const pending = bundle.filter(post => !existing.has(titleKey(post.title)));
+  const latestScheduled = (rows || []).filter(isPostArtifact).reduce((max, item) => Math.max(max, scheduledTimeOf(item)), 0);
+  const now = Date.now();
+  const next = new Date(now);
+  next.setUTCHours(SCHEDULED_POST_HOUR_UTC, 0, 0, 0);
+  if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1);
+  while (latestScheduled && next.getTime() <= latestScheduled) next.setUTCDate(next.getUTCDate() + 1);
+  const plan = pending.map((post, index) => {
+    const at = new Date(next.getTime());
+    at.setUTCDate(at.getUTCDate() + index);
+    return { post, scheduledAt:at.toISOString() };
+  });
+  return { total:bundle.length, already:bundle.length - pending.length, plan };
+}
+
+function scheduledPostPayload(post, scheduledAt) {
+  const meta = `${POST_META_PREFIX}${encodeURIComponent(JSON.stringify({ scheduled_at:scheduledAt }))}`;
+  return {
+    title: cleanText(post.title, 80),
+    description: cleanText(post.description, 240),
+    type: cleanType(post.type),
+    tags: cleanTags([SCHEDULED_POST_TAG, ...(post.tags || [])]),
+    source_kind: 'post',
+    cover_image: '',
+    gallery_images: [],
+    detail_text: cleanText(`${String(post.body || '').trim()}\n\n${meta}`, 20000),
+    code: POST_SOURCE_CODE,
+    is_jsx: false,
+    status: 'public',
+    is_private: false,
+    private_password_hash: '',
+    private_password_salt: ''
+  };
+}
+
+app.get('/api/admin/scheduled-posts', checkAdmin, async (_req, res) => {
+  try {
+    const { total, already, plan } = await scheduledPostPlan();
+    res.json({ ok:true, total, already, pending:plan.length, first:plan[0] ? plan[0].scheduledAt : '', last:plan.length ? plan[plan.length - 1].scheduledAt : '' });
+  } catch (error) {
+    res.status(500).json({ error:error.message || 'Could not read scheduled posts.' });
+  }
+});
+
+app.post('/api/admin/scheduled-posts/import', checkAdmin, async (_req, res) => {
+  try {
+    const { total, already, plan } = await scheduledPostPlan();
+    const created = [];
+    for (const item of plan) {
+      const payload = scheduledPostPayload(item.post, item.scheduledAt);
+      const invalid = validateArtifactPayload(payload);
+      if (invalid) continue;
+      const artifact = await store.createArtifact(payload, { createdAt:item.scheduledAt });
+      created.push({ id:artifact.id, title:artifact.title, scheduled_at:item.scheduledAt });
+    }
+    res.status(201).json({ ok:true, total, already, created:created.length, items:created });
+  } catch (error) {
+    res.status(500).json({ error:error.message || 'Could not import scheduled posts.' });
+  }
+});
+
 app.get('/api/admin/system', checkAdmin, async (req, res) => {
   try {
     const status = await store.systemStatus();
