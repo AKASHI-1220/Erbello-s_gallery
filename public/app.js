@@ -4240,9 +4240,10 @@
     if (!button || PREVIEW_MODE) return;
     try {
       const data = await api('/api/admin/scheduled-posts', { headers:{ 'x-admin-token':adminToken } });
-      button.textContent = data.pending ? `예약 글 등록 (${data.pending}편)` : '예약 글 모두 등록됨';
-      button.disabled = !data.pending;
-      button.title = data.pending ? `${new Date(data.first).toLocaleDateString()}부터 하루 1편씩 공개 예약` : '';
+      const work = (data.pending || 0) + (data.reschedule || 0);
+      button.textContent = data.pending ? `예약 글 등록 (${data.pending}편)` : (data.reschedule ? `예약 일정 정리 (${data.reschedule}편)` : '예약 글 모두 등록됨');
+      button.disabled = !work;
+      button.title = work ? `정보 글 ${data.notes || 0}편 · Pello 일기 ${data.diaries || 0}편 새로 등록, ${data.reschedule || 0}편 일정 조정. 정보 글은 매주 화요일 오전 9시, Pello 일기는 매주 금요일 오후 8시에 공개돼요.` : '';
     } catch (_) {
       button.textContent = '예약 글 등록';
     }
@@ -4257,9 +4258,10 @@
       if ($('aiPostingStatus')) $('aiPostingStatus').textContent = '예약 글을 등록하는 중입니다...';
       const data = await api('/api/admin/scheduled-posts/import', { method:'POST', headers:{ 'x-admin-token':adminToken }, body:'{}' });
       const first = data.items && data.items[0] ? new Date(data.items[0].scheduled_at).toLocaleDateString() : '';
-      const last = data.items && data.items.length ? new Date(data.items[data.items.length - 1].scheduled_at).toLocaleDateString() : '';
-      toast(data.created ? `${data.created}편을 예약했어요 (${first} ~ ${last})` : '새로 등록할 예약 글이 없어요');
-      if ($('aiPostingStatus')) $('aiPostingStatus').textContent = data.created ? `${data.created}편 예약 완료: ${first}부터 ${last}까지 하루 1편씩 오전 9시에 공개됩니다.` : '이미 모두 등록되어 있어요.';
+      const last = data.last ? new Date(data.last).toLocaleDateString() : '';
+      const done = (data.created || 0) + (data.moved || 0);
+      toast(done ? `${data.created || 0}편 등록, ${data.moved || 0}편 일정 조정 (마지막 공개 ${last})` : '새로 등록할 예약 글이 없어요');
+      if ($('aiPostingStatus')) $('aiPostingStatus').textContent = done ? `${data.created || 0}편 새로 예약, ${data.moved || 0}편 일정 조정 완료. 정보 글은 매주 화요일 오전 9시, Pello 일기는 매주 금요일 오후 8시에 공개되며 ${last}까지 이어져요.` : '이미 모두 등록되어 있어요.';
       await loadArtifacts();
     } catch (error) {
       if ($('aiPostingError')) $('aiPostingError').textContent = error.message || 'Could not import scheduled posts.';
