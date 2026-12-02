@@ -13,8 +13,16 @@ const {
   parseGeneratedPost,
   normalizeGeneratedPost,
   decorateAiPostBody,
-  buildGeminiPrompt,
-  aiPostBodyLooksShort
+  buildTopicPrompt,
+  buildTopicRetryPrompt,
+  assessGeneratedPost,
+  appendRelatedProject,
+  appendSources,
+  koreaDateKey,
+  resolveTopic,
+  topicKeys,
+  pickSubject,
+  pickProject
 } = require('./lib/ai-posting');
 
 const app = express();
@@ -128,6 +136,10 @@ function postInlineHtml(value) {
   html = html.replace(/\[([^\]\n]+)\]\{color:(#[0-9a-f]{6})\}/gi, (_m, text, color) => `<span class="post-text-color" style="color:${safePostColor(color)}">${text}</span>`);
   html = html.replace(/\[([^\]\n]+)\]\{bg:(#[0-9a-f]{6})\}/gi, (_m, text, color) => `<span class="post-text-bg" style="background-color:${safePostColor(color)}">${text}</span>`);
   html = html.replace(/\[([^\]\n]+)\]\{font:(round|serif|mono)\}/gi, (_m, text, font) => `<span class="post-font-${safePostFont(font)}">${text}</span>`);
+  html = html.replace(/\[([^\]\n]{1,160})\]\(((?:https:\/\/|\/(?!\/))[^\s)"'<>]{1,1200})\)/g, (_m, text, url) => {
+    const external = /^https:\/\//i.test(url);
+    return `<a class="post-body-link" href="${url}"${external ? ' target="_blank" rel="nofollow noopener noreferrer"' : ''}>${text}</a>`;
+  });
   html = html.replace(/\*\*([^*\n][\s\S]*?[^*\n])\*\*/g, '<strong>$1</strong>');
   html = html.replace(/(^|[^*])\*([^*\n][^*\n]*?)\*/g, '$1<em>$2</em>');
   return html.replace(/\n/g, '<br>');
@@ -149,6 +161,14 @@ function renderPostBodyHtml(value) {
       const decorative = /\/assets\/illust\//i.test(src) || /\/(?:divider|index)-/i.test(src);
       return `<figure class="post-body-asset${decorative ? ' decorative' : ''}"><img src="${escAttr(src)}" alt="${escAttr(alt)}" loading="lazy"></figure>`;
     }
+    const headingMatch = block.match(/^(#{2,3})\s+([^\n]{1,120})$/);
+    if (headingMatch) return headingMatch[1].length === 2 ? `<h3 class="post-body-heading">${postInlineHtml(headingMatch[2])}</h3>` : `<h4 class="post-body-heading small">${postInlineHtml(headingMatch[2])}</h4>`;
+    const lines = block.split('\n');
+    if (lines.length && lines.every(line => /^\s*[-*•]\s+\S/.test(line))) {
+      return `<ul class="post-body-list">${lines.map(line => `<li>${postInlineHtml(line.replace(/^\s*[-*•]\s+/, ''))}</li>`).join('')}</ul>`;
+    }
+    const leadHeading = block.match(/^(#{2,3})\s+([^\n]{1,120})\n([\s\S]+)$/);
+    if (leadHeading) return `${renderPostBodyHtml(`${leadHeading[1]} ${leadHeading[2]}`)}${renderPostBodyHtml(leadHeading[3])}`;
     return `<p>${postInlineHtml(block)}</p>`;
   }).filter(Boolean).join('');
 }
@@ -447,12 +467,51 @@ function applyIndexSeo(html, req) {
   return next.replace(/<head[^>]*>/i, (match) => `${match}\n  ${seoTags}`);
 }
 
-function renderIndexPage(req) {
+const INDEX_DIGEST_TTL_MS = 5 * 60 * 1000;
+let indexDigestCache = { at:0, html:'' };
+
+function digestDate(value) {
+  const iso = fmtIsoDate(value);
+  return iso ? iso.slice(0, 10).replace(/-/g, '.') : '';
+}
+
+function digestItemHtml(item) {
+  const href = `/project/${encodeURIComponent(String(item.id))}`;
+  const desc = plainText(item.description || cleanAiPostBody(item.detail_text), 110);
+  const date = digestDate(item.created_at || item.updated_at);
+  return `<li><a href="${escAttr(href)}">${escHtml(plainText(item.title, 80) || 'Untitled')}</a>${date ? `<time datetime="${escAttr(fmtIsoDate(item.created_at || item.updated_at).slice(0, 10))}">${escHtml(date)}</time>` : ''}${desc ? `<p>${escHtml(desc)}</p>` : ''}</li>`;
+}
+
+// Server-rendered list of recent posts and projects. The gallery UI itself is drawn by
+// app.js, so without this block crawlers that do not run JavaScript would see no content.
+async function indexDigestHtml() {
+  if (indexDigestCache.html && Date.now() - indexDigestCache.at < INDEX_DIGEST_TTL_MS) return indexDigestCache.html;
+  try {
+    const rows = await store.listArtifacts({ includePrivateDetails:false });
+    const visible = (rows || []).filter(item => item && item.id && !item.is_private && item.status !== 'draft' && !isScheduledFutureArtifact(item));
+    const byDate = (a, b) => new Date(b.created_at || b.updated_at || 0).getTime() - new Date(a.created_at || a.updated_at || 0).getTime();
+    const posts = visible.filter(item => isPostArtifact(item)).sort(byDate).slice(0, 8);
+    const projects = visible.filter(item => !isPostArtifact(item)).sort((a, b) => Number(b.view_count || 0) - Number(a.view_count || 0)).slice(0, 8);
+    if (!posts.length && !projects.length) return '';
+    const html = `<section class="ssr-digest" aria-labelledby="ssrDigestTitle"><div class="ssr-digest-head"><p class="section-kicker">ARCHIVE</p><h2 id="ssrDigestTitle">ERBELLO 둘러보기</h2><p>ERBELLO가 직접 만든 웹 도구·게임·디자인 프로젝트와 갤러리 소식을 모아 둔 개인 프로젝트 갤러리입니다.</p></div><div class="ssr-digest-grid">${posts.length ? `<div class="ssr-digest-col"><h3>최근 포스트</h3><ul>${posts.map(digestItemHtml).join('')}</ul><a class="ssr-digest-more" href="/posts">포스트 전체 보기 →</a></div>` : ''}${projects.length ? `<div class="ssr-digest-col"><h3>많이 본 프로젝트</h3><ul>${projects.map(digestItemHtml).join('')}</ul><a class="ssr-digest-more" href="/projects">프로젝트 전체 보기 →</a></div>` : ''}</div></section>`;
+    indexDigestCache = { at:Date.now(), html };
+    return html;
+  } catch (error) {
+    console.warn('Index digest failed:', error && error.message ? error.message : error);
+    return indexDigestCache.html || '';
+  }
+}
+
+async function renderIndexPage(req) {
   const fs = require('fs');
   let html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
   if (!allowedAdsenseForIndex(req)) {
     html = html.replace(/\n?\s*<script async src="https:\/\/pagead2\.googlesyndication\.com\/pagead\/js\/adsbygoogle\.js\?client=[^"\n]+" crossorigin="anonymous"><\/script>/i, '');
   }
+  // The preview ribbon is only meant for the local preview.html file.
+  html = html.replace(/\n?\s*<div class="preview-ribbon">[\s\S]*?<\/div>/i, '');
+  const digest = await indexDigestHtml();
+  if (digest) html = html.replace('<footer id="footer" class="footer">', `${digest}\n    <footer id="footer" class="footer">`);
   return applyIndexSeo(html, req);
 }
 
@@ -802,9 +861,9 @@ app.get('/vendor/jszip.min.js', (_req, res) => {
     res.status(404).send('Not found');
   }
 });
-app.get('/index.html', (req, res) => {
+app.get('/index.html', async (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(renderIndexPage(req));
+  res.send(await renderIndexPage(req));
 });
 app.get('/tarot-entry/admin-config.js', (_req, res) => {
   res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
@@ -1384,7 +1443,7 @@ function renderProjectDetailPage(req, artifact) {
     keywords:tags.join(', '),
     image:gallery[0] && !gallery[0].startsWith('data:') ? new URL(gallery[0], origin).href : undefined
   };
-  const tagHtml = tags.map(tag => `<span>${escHtml(tag)}</span>`).join('');
+  const tagHtml = tags.filter(tag => !/^sub:/i.test(String(tag))).map(tag => `<span>${escHtml(tag)}</span>`).join('');
   const galleryHtml = gallery.length ? `<div class="detail-gallery">${gallery.map(src => `<img src="${escAttr(src)}" alt="" loading="lazy">`).join('')}</div>` : '';
   const attachmentHtml = postAttachmentData.length
     ? `<section class="detail-panel detail-attachments-panel"><p class="section-kicker">FILES</p><h2>첨부 파일 <small>${postAttachmentData.length}</small></h2><div class="detail-attachments">${postAttachmentData.map(file => {
@@ -2153,42 +2212,119 @@ async function recentAiPromptPosts() {
   const rows = await store.listArtifacts({ includePrivateDetails:true });
   return (rows || [])
     .filter(item => isPostArtifact(item))
-    .sort((a, b) => new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime())
-    .slice(0, 10)
+    .sort((a, b) => new Date(b.created_at || b.updated_at || 0).getTime() - new Date(a.created_at || a.updated_at || 0).getTime())
+    .slice(0, 14)
     .map(item => ({
       title: item.title || '',
       description: item.description || '',
       body: plainText(cleanAiPostBody(item.detail_text), 220),
       tags: Array.isArray(item.tags) ? item.tags : [],
+      status: item.status,
       created_at: item.created_at,
       updated_at: item.updated_at
     }));
 }
 
-async function callGeminiText(prompt, config) {
+async function publicProjectsForAi() {
+  const rows = await store.listArtifacts({ includePrivateDetails:false });
+  return (rows || [])
+    .filter(item => !isPostArtifact(item) && !item.is_private && item.status !== 'draft' && !isScheduledFutureArtifact(item) && !hasTarotEntryMeta(item))
+    .map(item => ({
+      id: item.id,
+      title: item.title || '',
+      description: item.description || '',
+      detail: plainText(cleanAiPostBody(item.detail_text), 1400),
+      type: item.type || '',
+      tags: Array.isArray(item.tags) ? item.tags : []
+    }))
+    .filter(item => item.id && item.title);
+}
+
+function geminiSupportsThinkingBudget(model) {
+  return /^gemini-2\.5-/i.test(String(model || ''));
+}
+
+async function resolveGroundingUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!/^https:\/\//i.test(url)) return '';
+  if (!/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect/i.test(url)) return url;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const response = await fetch(url, { method:'GET', redirect:'manual', signal:controller.signal });
+    const location = response.headers.get('location') || '';
+    return /^https:\/\//i.test(location) ? location.slice(0, 1200) : '';
+  } catch (_) {
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function groundingSourcesFromCandidate(candidate) {
+  const metadata = candidate && candidate.groundingMetadata ? candidate.groundingMetadata : null;
+  if (!metadata) return { sources:[], queries:[] };
+  const chunks = Array.isArray(metadata.groundingChunks) ? metadata.groundingChunks : [];
+  const seen = new Set();
+  const raw = [];
+  for (const chunk of chunks) {
+    const web = chunk && chunk.web;
+    if (!web || !web.uri) continue;
+    const key = `${web.uri}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    raw.push({ uri:web.uri, title:String(web.title || '').trim().slice(0, 120) });
+    if (raw.length >= 8) break;
+  }
+  const resolved = await Promise.all(raw.map(async (item) => {
+    const url = await resolveGroundingUrl(item.uri);
+    if (!url) return null;
+    let domain = '';
+    try { domain = new URL(url).hostname.replace(/^www\./, ''); } catch (_) {}
+    return { url, title:item.title || domain, domain };
+  }));
+  const unique = [];
+  const seenUrls = new Set();
+  for (const item of resolved) {
+    if (!item || seenUrls.has(item.url)) continue;
+    seenUrls.add(item.url);
+    unique.push(item);
+  }
+  const queries = Array.isArray(metadata.webSearchQueries) ? metadata.webSearchQueries.map(item => String(item || '').trim()).filter(Boolean) : [];
+  return { sources:unique, queries };
+}
+
+async function callGeminiText(prompt, config, options = {}) {
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY;
   if (!apiKey) {
     const error = new Error('Gemini API key is not configured. Vercel 환경변수 GEMINI_API_KEY를 추가해주세요.');
     error.statusCode = 503;
     throw error;
   }
-  const model = encodeURIComponent(process.env.GEMINI_MODEL || config.model || 'gemini-2.5-flash');
+  const modelName = process.env.GEMINI_MODEL || config.model || 'gemini-2.5-flash';
+  const model = encodeURIComponent(modelName);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25_000);
+  const timer = setTimeout(() => controller.abort(), Number(options.timeoutMs || 45_000));
+  const generationConfig = {
+    temperature: Number(config.temperature || 0.72),
+    maxOutputTokens: Number(config.maxOutputTokens || 8192)
+  };
+  // Structured JSON output cannot be combined with the Google Search tool.
+  if (!options.search) generationConfig.responseMimeType = 'application/json';
+  // Keep "thinking" small so it does not eat the output budget and cut posts short.
+  if (geminiSupportsThinkingBudget(modelName)) generationConfig.thinkingConfig = { thinkingBudget: 1024 };
+  const requestBody = {
+    contents: [{ role:'user', parts:[{ text:prompt }] }],
+    generationConfig
+  };
+  if (options.search) requestBody.tools = [{ google_search:{} }];
   try {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type':'application/json' },
       signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ role:'user', parts:[{ text:prompt }] }],
-        generationConfig: {
-          temperature: Number(config.temperature || 0.72),
-          maxOutputTokens: Number(config.maxOutputTokens || 1400),
-          responseMimeType: 'application/json'
-        }
-      })
+      body: JSON.stringify(requestBody)
     });
     const text = await response.text();
     let data = null;
@@ -2199,40 +2335,89 @@ async function callGeminiText(prompt, config) {
       error.statusCode = response.status >= 500 ? 502 : response.status;
       throw error;
     }
-    const output = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts
-      ? data.candidates[0].content.parts.map(part => part.text || '').join('\n').trim()
+    const candidate = data && data.candidates && data.candidates[0];
+    const output = candidate && candidate.content && candidate.content.parts
+      ? candidate.content.parts.filter(part => !part.thought).map(part => part.text || '').join('\n').trim()
       : '';
     if (!output) {
       const error = new Error('Gemini returned an empty response.');
       error.statusCode = 502;
       throw error;
     }
-    return output;
+    const grounding = options.search ? await groundingSourcesFromCandidate(candidate) : { sources:[], queries:[] };
+    return { text:output, sources:grounding.sources, queries:grounding.queries, finishReason:candidate.finishReason || '' };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function generateAiPost(kind = 'diary') {
-  const safeKind = kind === 'trend' ? 'trend' : 'diary';
+async function generateTopicDraft(topic, config, context) {
+  const wantsSearch = Boolean(topic.search && config.useSearch !== false);
+  let result = null;
+  let searchUsed = false;
+  if (wantsSearch) {
+    try {
+      result = await callGeminiText(buildTopicPrompt(topic, config, { ...context, search:true }), config, { search:true });
+      searchUsed = true;
+    } catch (error) {
+      console.warn('Gemini search grounding failed, falling back:', error && error.message ? error.message : error);
+    }
+    if (searchUsed && !(result.sources || []).length) searchUsed = false;
+  }
+  const promptContext = { ...context, search:searchUsed, searchUnavailable:Boolean(topic.search && !searchUsed) };
+  if (!result || !searchUsed) {
+    result = await callGeminiText(buildTopicPrompt(topic, config, promptContext), config, {});
+  }
+  return { result, promptContext };
+}
+
+async function generateAiPost(kind = 'diary', options = {}) {
+  const topic = resolveTopic(kind);
+  const baseKind = topic.base === 'trend' ? 'trend' : 'diary';
   const config = await getAiPostingConfig();
   if (!config.enabled) {
     const error = new Error('AI auto posting is disabled.');
     error.statusCode = 403;
     throw error;
   }
-  const recent = await recentAiPromptPosts();
-  const prompt = buildGeminiPrompt(safeKind, config, recent);
-  const raw = await callGeminiText(prompt, config);
-  const generated = normalizeGeneratedPost(safeKind, parseGeneratedPost(raw), config);
-  const shortBody = aiPostBodyLooksShort(safeKind, generated.body);
-  const detailBody = decorateAiPostBody(safeKind, generated, config);
-  const status = shortBody || !config.autoPublish ? 'draft' : 'public';
+  const startedAt = Date.now();
+  const [recent, projects] = await Promise.all([recentAiPromptPosts(), publicProjectsForAi().catch(() => [])]);
+  const dateKey = koreaDateKey();
+  const subject = pickSubject(topic, recent, dateKey);
+  const project = topic.needsProject ? pickProject(topic, projects, recent, subject, dateKey) : null;
+  const context = { recentPosts:recent, projects, subject, project, dateKey };
+
+  let { result, promptContext } = await generateTopicDraft(topic, config, context);
+  let generated = normalizeGeneratedPost(baseKind, parseGeneratedPost(result.text), config, topic);
+  let quality = assessGeneratedPost(topic, generated, recent);
+
+  // One retry when the first draft fails the quality check and there is time left.
+  if (!quality.ok && Date.now() - startedAt < 30_000) {
+    try {
+      const retryPrompt = buildTopicRetryPrompt(topic, config, promptContext, generated, quality.reasons);
+      const retry = await callGeminiText(retryPrompt, config, { search:Boolean(promptContext.search), timeoutMs:40_000 });
+      const retried = normalizeGeneratedPost(baseKind, parseGeneratedPost(retry.text), config, topic);
+      const retriedQuality = assessGeneratedPost(topic, retried, recent);
+      if (retriedQuality.ok || retriedQuality.plainLength > quality.plainLength) {
+        generated = retried;
+        quality = retriedQuality;
+        if (promptContext.search && (retry.sources || []).length) result = retry;
+      }
+    } catch (error) {
+      console.warn('AI post retry failed:', error && error.message ? error.message : error);
+    }
+  }
+
+  let detailBody = decorateAiPostBody(baseKind, generated, config);
+  if (project) detailBody = appendRelatedProject(detailBody, project);
+  if (promptContext.search) detailBody = appendSources(detailBody, result.sources, result.queries);
+
+  const status = quality.ok && config.autoPublish ? 'public' : 'draft';
   const payload = {
     title: cleanText(generated.title, 80),
     description: cleanText(generated.description, 240),
     type: cleanType(generated.type),
-    tags: cleanTags(shortBody ? [...generated.tags, '검토 필요'] : generated.tags),
+    tags: cleanTags(quality.ok ? generated.tags : [...generated.tags, '검토 필요']),
     source_kind: 'post',
     cover_image: '',
     gallery_images: [],
@@ -2254,17 +2439,35 @@ async function generateAiPost(kind = 'diary') {
   return {
     artifact: stripPrivateSecrets(artifact),
     config,
-    kind:safeKind,
-    warning: shortBody ? 'AI 본문이 짧아서 자동공개하지 않고 임시저장했습니다.' : ''
+    kind:baseKind,
+    topic:topic.key,
+    searchUsed:Boolean(promptContext.search),
+    quality,
+    warning: quality.ok ? '' : `품질 기준 미달로 임시저장했습니다: ${quality.reasons.join(', ')}`
   };
+}
+
+function isAutoPostRow(item) {
+  return (Array.isArray(item.tags) ? item.tags : []).some(tag => String(tag).trim() === 'AI 자동 포스팅');
 }
 
 async function handleAiCron(req, res, kind) {
   if (!checkCronRequest(req)) return res.status(401).json({ error:'Unauthorized cron request.' });
   try {
+    const config = await getAiPostingConfig();
+    if (kind === 'daily' && config.dailyRotation === false) {
+      return res.json({ ok:true, skipped:true, reason:'Daily rotation is turned off.' });
+    }
+    if (kind === 'daily' && String(req.query && req.query.force || '') !== '1') {
+      const today = koreaDateKey();
+      const recent = await recentAiPromptPosts();
+      const already = recent.find(item => isAutoPostRow(item) && item.created_at && koreaDateKey(new Date(item.created_at)) === today);
+      if (already) return res.json({ ok:true, skipped:true, reason:'Already posted today.', title:already.title });
+    }
     const result = await generateAiPost(kind);
-    res.json({ ok:true, kind:result.kind, status:result.artifact.status, id:result.artifact.id, title:result.artifact.title, warning:result.warning || '' });
+    res.json({ ok:true, kind:result.kind, topic:result.topic, searchUsed:result.searchUsed, status:result.artifact.status, id:result.artifact.id, title:result.artifact.title, warning:result.warning || '' });
   } catch (error) {
+    console.error('AI cron failed:', error && error.message ? error.message : error);
     res.status(error.statusCode || 500).json({ error:error.message || 'AI auto posting failed.' });
   }
 }
@@ -2380,6 +2583,7 @@ app.get('/api/status', async (_req, res) => {
   });
 });
 
+app.get('/api/cron/ai-daily', (req, res) => handleAiCron(req, res, 'daily'));
 app.get('/api/cron/ai-diary', (req, res) => handleAiCron(req, res, 'diary'));
 app.get('/api/cron/ai-trend', (req, res) => handleAiCron(req, res, 'trend'));
 
@@ -2595,9 +2799,10 @@ app.put('/api/admin/ai-posting/config', checkAdmin, async (req, res) => {
 
 app.post('/api/admin/ai-posting/generate', checkAdmin, async (req, res) => {
   try {
-    const kind = String(req.body && req.body.kind || 'diary').toLowerCase() === 'trend' ? 'trend' : 'diary';
+    const requested = String(req.body && (req.body.topic || req.body.kind) || 'diary').toLowerCase();
+    const kind = requested === 'daily' || topicKeys().includes(requested) ? requested : 'diary';
     const result = await generateAiPost(kind);
-    res.status(201).json({ ok:true, kind:result.kind, artifact:result.artifact, status:result.artifact.status, warning:result.warning || '' });
+    res.status(201).json({ ok:true, kind:result.kind, topic:result.topic, searchUsed:result.searchUsed, artifact:result.artifact, status:result.artifact.status, warning:result.warning || '' });
   } catch (error) {
     res.status(error.statusCode || 500).json({ error:error.message || 'Could not generate AI post.' });
   }
@@ -2998,9 +3203,9 @@ app.get('/run/:id', async (req, res) => {
   }
 });
 
-app.get('*', (req, res) => {
+app.get('*', async (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(renderIndexPage(req));
+  res.send(await renderIndexPage(req));
 });
 
 const PORT = Number(process.env.PORT || 3000);
