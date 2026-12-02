@@ -3002,7 +3002,14 @@ app.post('/api/admin/ai-posting/generate', checkAdmin, async (req, res) => {
 });
 
 const SCHEDULED_POST_TAG = 'ERBELLO 노트';
-const SCHEDULED_POST_HOUR_UTC = 0; // 09:00 KST
+const SCHEDULED_DIARY_TAGS = ['PELLO', '펠로', '마스코트일기'];
+// Two weekly tracks: an info note every Tuesday 09:00 KST and a Pello diary
+// every Friday 20:00 KST. Posts already imported but not yet public are moved
+// onto the same weekly grid; published posts are never touched.
+const SCHEDULED_TRACKS = {
+  note: { weekdayUtc:2, hourUtc:0, stepDays:7, tag:SCHEDULED_POST_TAG },
+  diary: { weekdayUtc:5, hourUtc:11, stepDays:7, tag:'마스코트일기' }
+};
 
 function loadScheduledPostBundle() {
   try {
@@ -3023,32 +3030,69 @@ function scheduledTimeOf(item) {
   return Number.isFinite(time) ? time : 0;
 }
 
+function scheduledKindOf(post) {
+  return post && post.kind === 'diary' ? 'diary' : 'note';
+}
+
+function firstTrackSlot(track, now) {
+  const next = new Date(now);
+  next.setUTCHours(track.hourUtc, 0, 0, 0);
+  const diff = (track.weekdayUtc - next.getUTCDay() + 7) % 7;
+  next.setUTCDate(next.getUTCDate() + diff);
+  if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 7);
+  return next;
+}
+
+function withScheduleMeta(detailText, scheduledAt) {
+  const marker = `\n\n${POST_META_PREFIX}`;
+  const text = String(detailText || '');
+  const index = text.lastIndexOf(marker);
+  const body = index === -1 ? text.replace(new RegExp(`${POST_META_PREFIX}.*$`), '').trimEnd() : text.slice(0, index);
+  return `${body}${marker}${encodeURIComponent(JSON.stringify({ scheduled_at:scheduledAt }))}`;
+}
+
 async function scheduledPostPlan() {
   const bundle = loadScheduledPostBundle();
   const rows = await store.listArtifacts({ includePrivateDetails:true });
   const existing = new Set((rows || []).map(item => titleKey(item.title)));
+  const bundleKeys = new Set(bundle.map(post => titleKey(post.title)));
   const pending = bundle.filter(post => !existing.has(titleKey(post.title)));
-  const latestScheduled = (rows || []).filter(isPostArtifact).reduce((max, item) => Math.max(max, scheduledTimeOf(item)), 0);
   const now = Date.now();
-  const next = new Date(now);
-  next.setUTCHours(SCHEDULED_POST_HOUR_UTC, 0, 0, 0);
-  if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1);
-  while (latestScheduled && next.getTime() <= latestScheduled) next.setUTCDate(next.getUTCDate() + 1);
-  const plan = pending.map((post, index) => {
-    const at = new Date(next.getTime());
-    at.setUTCDate(at.getUTCDate() + index);
-    return { post, scheduledAt:at.toISOString() };
-  });
-  return { total:bundle.length, already:bundle.length - pending.length, plan };
+  const plan = [];
+  const moves = [];
+  for (const [kind, track] of Object.entries(SCHEDULED_TRACKS)) {
+    // Not-yet-public posts of this track that came from the bundle keep their order and go first.
+    const waiting = (rows || [])
+      .filter(item => isPostArtifact(item)
+        && (Array.isArray(item.tags) ? item.tags : []).includes(track.tag)
+        && bundleKeys.has(titleKey(item.title))
+        && scheduledTimeOf(item) > now)
+      .sort((a, b) => scheduledTimeOf(a) - scheduledTimeOf(b));
+    const items = pending.filter(post => scheduledKindOf(post) === kind);
+    const slot = firstTrackSlot(track, now);
+    const at = index => {
+      const time = new Date(slot.getTime());
+      time.setUTCDate(time.getUTCDate() + index * track.stepDays);
+      return time.toISOString();
+    };
+    waiting.forEach((item, index) => {
+      const scheduledAt = at(index);
+      if (Date.parse(scheduledAt) !== scheduledTimeOf(item)) moves.push({ item, kind, scheduledAt });
+    });
+    items.forEach((post, index) => plan.push({ post, kind, scheduledAt:at(waiting.length + index) }));
+  }
+  plan.sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+  return { total:bundle.length, already:bundle.length - pending.length, plan, moves };
 }
 
 function scheduledPostPayload(post, scheduledAt) {
   const meta = `${POST_META_PREFIX}${encodeURIComponent(JSON.stringify({ scheduled_at:scheduledAt }))}`;
+  const baseTags = scheduledKindOf(post) === 'diary' ? SCHEDULED_DIARY_TAGS : [SCHEDULED_POST_TAG];
   return {
     title: cleanText(post.title, 80),
     description: cleanText(post.description, 240),
     type: cleanType(post.type),
-    tags: cleanTags([SCHEDULED_POST_TAG, ...(post.tags || [])]),
+    tags: cleanTags([...baseTags, ...(post.tags || [])]),
     source_kind: 'post',
     cover_image: '',
     gallery_images: [],
@@ -3064,8 +3108,8 @@ function scheduledPostPayload(post, scheduledAt) {
 
 app.get('/api/admin/scheduled-posts', checkAdmin, async (_req, res) => {
   try {
-    const { total, already, plan } = await scheduledPostPlan();
-    res.json({ ok:true, total, already, pending:plan.length, first:plan[0] ? plan[0].scheduledAt : '', last:plan.length ? plan[plan.length - 1].scheduledAt : '' });
+    const { total, already, plan, moves } = await scheduledPostPlan();
+    res.json({ ok:true, total, already, pending:plan.length, reschedule:moves.length, notes:plan.filter(item => item.kind === 'note').length, diaries:plan.filter(item => item.kind === 'diary').length, first:plan[0] ? plan[0].scheduledAt : '', last:plan.length ? plan[plan.length - 1].scheduledAt : '' });
   } catch (error) {
     res.status(500).json({ error:error.message || 'Could not read scheduled posts.' });
   }
@@ -3073,7 +3117,12 @@ app.get('/api/admin/scheduled-posts', checkAdmin, async (_req, res) => {
 
 app.post('/api/admin/scheduled-posts/import', checkAdmin, async (_req, res) => {
   try {
-    const { total, already, plan } = await scheduledPostPlan();
+    const { total, already, plan, moves } = await scheduledPostPlan();
+    let moved = 0;
+    for (const move of moves) {
+      const updated = await store.rescheduleArtifact(move.item.id, { detailText:withScheduleMeta(move.item.detail_text, move.scheduledAt), scheduledAt:move.scheduledAt });
+      if (updated) moved += 1;
+    }
     const created = [];
     for (const item of plan) {
       const payload = scheduledPostPayload(item.post, item.scheduledAt);
@@ -3082,7 +3131,9 @@ app.post('/api/admin/scheduled-posts/import', checkAdmin, async (_req, res) => {
       const artifact = await store.createArtifact(payload, { createdAt:item.scheduledAt });
       created.push({ id:artifact.id, title:artifact.title, scheduled_at:item.scheduledAt });
     }
-    res.status(201).json({ ok:true, total, already, created:created.length, items:created });
+    const lastMove = moves.reduce((max, move) => move.scheduledAt > max ? move.scheduledAt : max, '');
+    const lastAt = [lastMove, ...created.map(item => item.scheduled_at)].sort().pop() || '';
+    res.status(201).json({ ok:true, total, already, created:created.length, moved, last:lastAt, items:created });
   } catch (error) {
     res.status(500).json({ error:error.message || 'Could not import scheduled posts.' });
   }
