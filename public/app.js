@@ -4174,6 +4174,7 @@
     try {
       const data = await api('/api/admin/ai-posting/config', { headers:{ 'x-admin-token':adminToken } });
       fillAiPostingForm(data.config, data);
+      refreshScheduledImportButton();
     } catch (error) {
       fillAiPostingForm(DEFAULT_AI_POSTING_CONFIG, {});
       if ($('aiPostingError')) $('aiPostingError').textContent = error.message || 'Could not load AI posting config.';
@@ -4231,6 +4232,39 @@
       if ($('aiPostingError')) $('aiPostingError').textContent = error.message || 'Could not generate AI post.';
     } finally {
       setAiPostingBusy(false);
+    }
+  }
+
+  async function refreshScheduledImportButton() {
+    const button = $('scheduledImportBtn');
+    if (!button || PREVIEW_MODE) return;
+    try {
+      const data = await api('/api/admin/scheduled-posts', { headers:{ 'x-admin-token':adminToken } });
+      button.textContent = data.pending ? `예약 글 등록 (${data.pending}편)` : '예약 글 모두 등록됨';
+      button.disabled = !data.pending;
+      button.title = data.pending ? `${new Date(data.first).toLocaleDateString()}부터 하루 1편씩 공개 예약` : '';
+    } catch (_) {
+      button.textContent = '예약 글 등록';
+    }
+  }
+
+  async function importScheduledPosts() {
+    if (PREVIEW_MODE) { toast(tr('previewNoSave')); return; }
+    const button = $('scheduledImportBtn');
+    try {
+      if (button) button.disabled = true;
+      if ($('aiPostingError')) $('aiPostingError').textContent = '';
+      if ($('aiPostingStatus')) $('aiPostingStatus').textContent = '예약 글을 등록하는 중입니다...';
+      const data = await api('/api/admin/scheduled-posts/import', { method:'POST', headers:{ 'x-admin-token':adminToken }, body:'{}' });
+      const first = data.items && data.items[0] ? new Date(data.items[0].scheduled_at).toLocaleDateString() : '';
+      const last = data.items && data.items.length ? new Date(data.items[data.items.length - 1].scheduled_at).toLocaleDateString() : '';
+      toast(data.created ? `${data.created}편을 예약했어요 (${first} ~ ${last})` : '새로 등록할 예약 글이 없어요');
+      if ($('aiPostingStatus')) $('aiPostingStatus').textContent = data.created ? `${data.created}편 예약 완료: ${first}부터 ${last}까지 하루 1편씩 오전 9시에 공개됩니다.` : '이미 모두 등록되어 있어요.';
+      await loadArtifacts();
+    } catch (error) {
+      if ($('aiPostingError')) $('aiPostingError').textContent = error.message || 'Could not import scheduled posts.';
+    } finally {
+      await refreshScheduledImportButton();
     }
   }
 
@@ -4298,6 +4332,7 @@
     $('aiPostingBtn')?.addEventListener('click', () => requireAdmin(openAiPostingSettings));
     $('aiSaveConfigBtn')?.addEventListener('click', saveAiPostingSettings);
     $('aiGenerateDailyBtn')?.addEventListener('click', () => generateAiPostingDraft('daily'));
+    $('scheduledImportBtn')?.addEventListener('click', importScheduledPosts);
     $('aiGenerateDiaryBtn')?.addEventListener('click', () => generateAiPostingDraft('diary'));
     $('aiGenerateTrendBtn')?.addEventListener('click', () => generateAiPostingDraft('trend'));
     $('pageSlugInput')?.addEventListener('change', fillPageEditor);
