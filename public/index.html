@@ -15,7 +15,7 @@
   <meta name="google-adsense-account" content="ca-pub-3039189451733887" />
   <title>프로젝트 갤러리 · ERBELLO</title>
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3039189451733887" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="/app.css?v=47" />
+  <link rel="stylesheet" href="/app.css?v=48" />
 </head>
 <body data-scheme="white" data-color="pixel" data-theme="white-pixel">
   <div class="site-bg" aria-hidden="true">
@@ -713,7 +713,9 @@
           <section class="ai-posting-panel">
             <h3 data-i18n="aiPostingSettings">기본 설정</h3>
             <label class="checkline"><input id="aiEnabledInput" type="checkbox" checked /> <span data-i18n="aiPostingEnabled">자동 생성 사용</span></label>
-            <label class="checkline"><input id="aiAutoPublishInput" type="checkbox" /> <span data-i18n="aiAutoPublish">생성 후 바로 공개</span></label>
+            <label class="checkline"><input id="aiAutoPublishInput" type="checkbox" /> <span data-i18n="aiAutoPublish">품질 검사 통과 글은 바로 공개</span></label>
+            <label class="checkline"><input id="aiDailyRotationInput" type="checkbox" checked /> <span data-i18n="aiDailyRotation">매일 요일별 주제로 자동 포스팅</span></label>
+            <label class="checkline"><input id="aiUseSearchInput" type="checkbox" checked /> <span data-i18n="aiUseSearch">트렌드 글은 구글 검색 근거와 출처 사용</span></label>
             <div class="form-grid">
               <div class="field">
                 <label for="aiModelInput">Gemini model</label>
@@ -721,7 +723,7 @@
               </div>
               <div class="field">
                 <label for="aiMaxTokensInput">Max tokens</label>
-                <input id="aiMaxTokensInput" class="input" type="number" min="300" max="1800" step="50" />
+                <input id="aiMaxTokensInput" class="input" type="number" min="1024" max="16384" step="256" />
               </div>
               <div class="field">
                 <label for="aiTemperatureInput">Temperature</label>
@@ -753,7 +755,7 @@
 
         <div class="ai-posting-grid">
           <section class="ai-posting-panel">
-            <h3 data-i18n="aiDiarySettings">화요일 마스코트 일기</h3>
+            <h3 data-i18n="aiDiarySettings">마스코트 일기 (화요일)</h3>
             <div class="form-grid">
               <div class="field">
                 <label for="aiDiaryCategoryInput" data-i18n="categoryLabel">대표 분류</label>
@@ -781,7 +783,7 @@
           </section>
 
           <section class="ai-posting-panel">
-            <h3 data-i18n="aiTrendSettings">금요일 트렌드 정리</h3>
+            <h3 data-i18n="aiTrendSettings">정보 글 (화요일 외 매일)</h3>
             <div class="form-grid">
               <div class="field">
                 <label for="aiTrendCategoryInput" data-i18n="categoryLabel">대표 분류</label>
@@ -811,8 +813,9 @@
         <div id="aiPostingError" class="error"></div>
       </div>
       <div class="modal-footer">
-        <button id="aiGenerateDiaryBtn" class="btn" type="button" data-i18n="aiGenerateDiary">일기 초안 생성</button>
-        <button id="aiGenerateTrendBtn" class="btn" type="button" data-i18n="aiGenerateTrend">트렌드 초안 생성</button>
+        <button id="aiGenerateDailyBtn" class="btn" type="button" data-i18n="aiGenerateDaily">오늘 주제로 생성</button>
+        <button id="aiGenerateDiaryBtn" class="btn" type="button" data-i18n="aiGenerateDiary">일기 생성</button>
+        <button id="aiGenerateTrendBtn" class="btn" type="button" data-i18n="aiGenerateTrend">트렌드 생성</button>
         <button id="aiSaveConfigBtn" class="btn primary" type="button" data-i18n="save">저장</button>
       </div>
     </div>
@@ -835,6 +838,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/page-defaults.js?v=47" defer></script>
-  <script src="/app.js?v=47" defer></script>
+  <script src="/app.js?v=48" defer></script>
 </body>
 </html>

@@ -658,6 +658,12 @@ body[data-scheme=black] .circle-action{background:color-mix(in srgb,var(--card-a
 .detail-attachment small{display:block;margin-top:3px;color:var(--muted);font-size:12px}
 .detail-attachment span{color:var(--accent);font-weight:950}
 .post-rich-body{gap:18px}
+.post-body-heading{margin:14px 0 0;padding:0 0 8px;border-bottom:1px dashed color-mix(in srgb,var(--accent) 42%,var(--border));color:var(--text);font-size:clamp(18px,2.4vw,22px);font-weight:950;line-height:1.35;letter-spacing:-.01em}
+.post-body-heading.small{border-bottom:0;padding:0;font-size:17px;color:var(--accent)}
+.post-body-list{margin:0;padding:0 0 0 1.25em;display:grid;gap:6px;line-height:1.75}
+.post-body-list li::marker{color:var(--accent)}
+.post-body-link{color:var(--accent);font-weight:800;text-decoration:underline;text-underline-offset:3px;word-break:break-all}
+.post-body-link:hover,.post-body-link:focus-visible{text-decoration-thickness:2px}
 .post-body-asset{margin:4px 0 2px;display:grid;justify-items:center;gap:6px}
 .post-body-asset img{max-width:min(100%,680px);max-height:360px;object-fit:contain;image-rendering:auto}
 .post-body-asset.decorative img{max-height:110px}

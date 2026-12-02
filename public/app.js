@@ -65,10 +65,13 @@
   const POST_META_PREFIX = 'ERBELLO_POST_META_V1:';
   const POST_SUBCATEGORY_PREFIX = 'sub:';
   const DEFAULT_AI_POSTING_CONFIG = {
+    configVersion:2,
     enabled:true,
-    autoPublish:false,
+    autoPublish:true,
+    dailyRotation:true,
+    useSearch:true,
     model:'gemini-2.5-flash',
-    maxOutputTokens:1400,
+    maxOutputTokens:8192,
     temperature:0.72,
     mascot:{
       name:'Pello',
@@ -77,7 +80,7 @@
       tone:'다정하고 귀엽지만 과하게 감성적이지 않게, 짧고 읽기 쉽게 씁니다.'
     },
     diary:{ category:'other', categoryTag:"Pello's Diary", autoAssets:true, tags:["Pello's Diary",'마스코트','다이어리','ERBELLO','AI 자동 포스팅'], prompt:'마스코트가 ERBELLO Gallery에서 본 작은 변화, 작업 기록, 방문자에게 건네는 짧은 인사를 일기처럼 작성하세요. 변화가 없더라도 귀여운 마스코트로서의 작은 일기를 완성하면 됩니다.' },
-    trend:{ category:'other', categoryTag:'AI posting', autoAssets:true, tags:['AI posting','AI','트렌드','정리','AI 자동 포스팅'], prompt:'최근 뉴스와 트렌드를 정리하여 짧은 블로그 글을 작성하세요. 확인되지 않은 최신 뉴스처럼 단정하지 말고, 일반적인 흐름과 관찰 중심으로 씁니다. 전문적이고 정보를 전달하는 목적으로 사실을 기반하여 신뢰성 있는 출처와 함께 글을 작성합니다.' }
+    trend:{ category:'other', categoryTag:'AI posting', autoAssets:true, tags:['AI posting','AI','트렌드','정리','AI 자동 포스팅'], prompt:'개인 창작자와 작은 웹 도구를 만드는 사람에게 도움이 되는 소식을 골라, 사실 위주로 차분하게 정리하세요.' }
   };
   const ZIP_BROWSER_WARN_LIMIT = 200 * 1024 * 1024;
   const ZIP_ENTRY_LIMIT = 50 * 1024 * 1024;
@@ -569,22 +572,25 @@
       aiPostingTitle:'AI 자동 포스팅',
       aiPostingSettings:'기본 설정',
       aiPostingEnabled:'자동 생성 사용',
-      aiAutoPublish:'생성 후 바로 공개',
+      aiAutoPublish:'품질 검사 통과 글은 바로 공개',
+      aiDailyRotation:'매일 요일별 주제로 자동 포스팅',
+      aiUseSearch:'트렌드 글은 구글 검색 근거와 출처 사용',
+      aiGenerateDaily:'오늘 주제로 생성',
       aiMascotSettings:'마스코트 설정',
       aiMascotName:'마스코트 이름',
       aiMascotVisual:'마스코트 외형',
       aiMascotProfile:'마스코트 설정',
       aiMascotTone:'말투',
-      aiDiarySettings:'화요일 마스코트 일기',
-      aiTrendSettings:'금요일 트렌드 정리',
+      aiDiarySettings:'마스코트 일기 (화요일)',
+      aiTrendSettings:'정보 글 (화요일 외 매일)',
       aiCategoryTagLabel:'사이드 카테고리 이름',
       aiCategoryTagHint:'좌측 카테고리 이름과 같게 적으면 자동 글이 그 카테고리에 정리됩니다.',
       aiPromptLabel:'프롬프트',
-      aiGenerateDiary:'일기 초안 생성',
-      aiGenerateTrend:'트렌드 초안 생성',
+      aiGenerateDiary:'일기 생성',
+      aiGenerateTrend:'트렌드 생성',
       aiConfigSaved:'AI 포스팅 설정을 저장했습니다.',
-      aiPostGenerated:'AI 포스트 초안을 생성했습니다.',
-      aiGenerating:'AI가 초안을 작성하는 중입니다...',
+      aiPostGenerated:'AI 포스트를 생성했습니다.',
+      aiGenerating:'AI가 글을 쓰는 중입니다... (최대 1분 정도 걸려요)',
       aiStatusReady:'Gemini: {gemini} · Cron: {cron} · 기본 저장 상태: {status}',
       aiConfigured:'설정됨',
       aiMissing:'필요',
@@ -596,14 +602,17 @@
       aiPostingTitle:'AI Auto Posting',
       aiPostingSettings:'Basic settings',
       aiPostingEnabled:'Enable auto generation',
-      aiAutoPublish:'Publish immediately',
+      aiAutoPublish:'Publish posts that pass the quality check',
+      aiDailyRotation:'Post daily with a weekday topic rotation',
+      aiUseSearch:'Use Google Search sources for trend posts',
+      aiGenerateDaily:'Generate today\'s topic',
       aiMascotSettings:'Mascot settings',
       aiMascotName:'Mascot name',
       aiMascotVisual:'Mascot look',
       aiMascotProfile:'Mascot profile',
       aiMascotTone:'Tone',
-      aiDiarySettings:'Tuesday mascot diary',
-      aiTrendSettings:'Friday trend note',
+      aiDiarySettings:'Mascot diary (Tuesday)',
+      aiTrendSettings:'Info posts (other days)',
       aiCategoryTagLabel:'Sidebar category name',
       aiCategoryTagHint:'Use the same name as a left sidebar category to group generated posts there.',
       aiPromptLabel:'Prompt',
@@ -623,7 +632,10 @@
       aiPostingTitle:'AI自動投稿',
       aiPostingSettings:'基本設定',
       aiPostingEnabled:'自動生成を使う',
-      aiAutoPublish:'生成後すぐ公開',
+      aiAutoPublish:'品質チェック通過の投稿はすぐ公開',
+      aiDailyRotation:'曜日ごとのテーマで毎日自動投稿',
+      aiUseSearch:'トレンド投稿はGoogle検索の出典を使う',
+      aiGenerateDaily:'今日のテーマで生成',
       aiMascotSettings:'マスコット設定',
       aiMascotName:'マスコット名',
       aiMascotVisual:'外見',
@@ -650,7 +662,10 @@
       aiPostingTitle:'AI自动发帖',
       aiPostingSettings:'基础设置',
       aiPostingEnabled:'启用自动生成',
-      aiAutoPublish:'生成后立即公开',
+      aiAutoPublish:'通过质量检查的帖子立即公开',
+      aiDailyRotation:'按星期主题每天自动发帖',
+      aiUseSearch:'趋势帖使用谷歌搜索来源',
+      aiGenerateDaily:'按今日主题生成',
       aiMascotSettings:'吉祥物设置',
       aiMascotName:'吉祥物名称',
       aiMascotVisual:'外观',
@@ -2573,6 +2588,10 @@
     html = html.replace(/\[([^\]\n]+)\]\{color:(#[0-9a-f]{6})\}/gi, (_m, text, color) => `<span class="post-text-color" style="color:${safePostColor(color)}">${text}</span>`);
     html = html.replace(/\[([^\]\n]+)\]\{bg:(#[0-9a-f]{6})\}/gi, (_m, text, color) => `<span class="post-text-bg" style="background-color:${safePostColor(color)}">${text}</span>`);
     html = html.replace(/\[([^\]\n]+)\]\{font:(round|serif|mono)\}/gi, (_m, text, font) => `<span class="post-font-${safePostFont(font)}">${text}</span>`);
+    html = html.replace(/\[([^\]\n]{1,160})\]\(((?:https:\/\/|\/(?!\/))[^\s)"'<>]{1,1200})\)/g, (_m, text, url) => {
+      const external = /^https:\/\//i.test(url);
+      return `<a class="post-body-link" href="${url}"${external ? ' target="_blank" rel="nofollow noopener noreferrer"' : ''}>${text}</a>`;
+    });
     html = html.replace(/\*\*([^*\n][\s\S]*?[^*\n])\*\*/g, '<strong>$1</strong>');
     html = html.replace(/(^|[^*])\*([^*\n][^*\n]*?)\*/g, '$1<em>$2</em>');
     return html.replace(/\n/g, '<br />');
@@ -2596,6 +2615,14 @@
         const decorative = /\/assets\/illust\//i.test(src) || /\/(divider|index)-/i.test(src);
         return `<figure class="post-body-asset ${decorative ? 'decorative' : ''}"><img src="${esc(src)}" alt="${esc(alt)}" loading="lazy"></figure>`;
       }
+      const heading = text.match(/^(#{2,3})\s+([^\n]{1,120})$/);
+      if (heading) return heading[1].length === 2 ? `<h3 class="post-body-heading">${postInlineHtml(heading[2])}</h3>` : `<h4 class="post-body-heading small">${postInlineHtml(heading[2])}</h4>`;
+      const lines = text.split('\n');
+      if (lines.length && lines.every(line => /^\s*[-*•]\s+\S/.test(line))) {
+        return `<ul class="post-body-list">${lines.map(line => `<li>${postInlineHtml(line.replace(/^\s*[-*•]\s+/, ''))}</li>`).join('')}</ul>`;
+      }
+      const leadHeading = text.match(/^(#{2,3})\s+([^\n]{1,120})\n([\s\S]+)$/);
+      if (leadHeading) return postBodyMarkup(`${leadHeading[1]} ${leadHeading[2]}\n\n${leadHeading[3]}`);
       return `<p>${postInlineHtml(text)}</p>`;
     }).join('');
   }
@@ -4085,6 +4112,8 @@
     aiPostingConfigCache = next;
     if ($('aiEnabledInput')) $('aiEnabledInput').checked = next.enabled;
     if ($('aiAutoPublishInput')) $('aiAutoPublishInput').checked = next.autoPublish;
+    if ($('aiDailyRotationInput')) $('aiDailyRotationInput').checked = next.dailyRotation !== false;
+    if ($('aiUseSearchInput')) $('aiUseSearchInput').checked = next.useSearch !== false;
     if ($('aiModelInput')) $('aiModelInput').value = next.model;
     if ($('aiMaxTokensInput')) $('aiMaxTokensInput').value = next.maxOutputTokens;
     if ($('aiTemperatureInput')) $('aiTemperatureInput').value = next.temperature;
@@ -4109,6 +4138,8 @@
       ...base,
       enabled:Boolean($('aiEnabledInput')?.checked),
       autoPublish:Boolean($('aiAutoPublishInput')?.checked),
+      dailyRotation:$('aiDailyRotationInput') ? Boolean($('aiDailyRotationInput').checked) : base.dailyRotation !== false,
+      useSearch:$('aiUseSearchInput') ? Boolean($('aiUseSearchInput').checked) : base.useSearch !== false,
       model:($('aiModelInput')?.value || '').trim() || base.model,
       maxOutputTokens:Number($('aiMaxTokensInput')?.value || base.maxOutputTokens),
       temperature:Number($('aiTemperatureInput')?.value || base.temperature),
@@ -4170,7 +4201,7 @@
   }
 
   function setAiPostingBusy(on) {
-    ['aiGenerateDiaryBtn','aiGenerateTrendBtn','aiSaveConfigBtn'].forEach((id) => {
+    ['aiGenerateDailyBtn','aiGenerateDiaryBtn','aiGenerateTrendBtn','aiSaveConfigBtn'].forEach((id) => {
       const button = $(id);
       if (button) button.disabled = Boolean(on);
     });
@@ -4266,6 +4297,7 @@
     $('editPageBtn')?.addEventListener('click', () => requireAdmin(openPageEditor));
     $('aiPostingBtn')?.addEventListener('click', () => requireAdmin(openAiPostingSettings));
     $('aiSaveConfigBtn')?.addEventListener('click', saveAiPostingSettings);
+    $('aiGenerateDailyBtn')?.addEventListener('click', () => generateAiPostingDraft('daily'));
     $('aiGenerateDiaryBtn')?.addEventListener('click', () => generateAiPostingDraft('diary'));
     $('aiGenerateTrendBtn')?.addEventListener('click', () => generateAiPostingDraft('trend'));
     $('pageSlugInput')?.addEventListener('change', fillPageEditor);
