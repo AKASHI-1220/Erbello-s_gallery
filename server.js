@@ -8,6 +8,7 @@ const JSZip = require('jszip');
 const store = require('./lib/store');
 const geurimStore = require('./lib/geurim-hankan-store');
 const { isJSX, wrapJSX, normalizeCode } = require('./lib/jsx');
+const PAGE_DEFAULTS = require('./public/page-defaults.js');
 const {
   normalizeAiPostingConfig,
   parseGeneratedPost,
@@ -388,7 +389,7 @@ function baseHead({ title, description, ads = false, robots = 'index,follow', ur
   const safeDescription = description || 'ERBELLO라는 활동명으로 만든 개인 프로젝트 갤러리입니다.';
   const canonical = url ? `<link rel="canonical" href="${escAttr(url)}">` : '';
   const ogImage = absoluteSiteUrl(image || '/assets/illust/erbello-typo5.png');
-  return `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="${escAttr(robots)}"><meta name="description" content="${escAttr(safeDescription)}"><meta name="google-adsense-account" content="${escAttr(ADSENSE_CLIENT)}"><title>${escHtml(safeTitle)}</title>${canonical}<meta property="og:type" content="${escAttr(type)}"><meta property="og:title" content="${escAttr(safeTitle)}"><meta property="og:description" content="${escAttr(safeDescription)}"><meta property="og:url" content="${escAttr(url || DEFAULT_SITE_ORIGIN)}"><meta property="og:image" content="${escAttr(ogImage)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escAttr(safeTitle)}"><meta name="twitter:description" content="${escAttr(safeDescription)}"><meta name="twitter:image" content="${escAttr(ogImage)}">${ads && ADSENSE_SCRIPT ? `\n${ADSENSE_SCRIPT}` : ''}<link rel="stylesheet" href="/app.css">`;
+  return `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="${escAttr(robots)}"><meta name="description" content="${escAttr(safeDescription)}"><meta name="google-adsense-account" content="${escAttr(ADSENSE_CLIENT)}"><title>${escHtml(safeTitle)}</title>${canonical}<meta property="og:type" content="${escAttr(type)}"><meta property="og:title" content="${escAttr(safeTitle)}"><meta property="og:description" content="${escAttr(safeDescription)}"><meta property="og:url" content="${escAttr(url || DEFAULT_SITE_ORIGIN)}"><meta property="og:image" content="${escAttr(ogImage)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escAttr(safeTitle)}"><meta name="twitter:description" content="${escAttr(safeDescription)}"><meta name="twitter:image" content="${escAttr(ogImage)}">${ads && ADSENSE_SCRIPT ? `\n${ADSENSE_SCRIPT}` : ''}<link rel="stylesheet" href="/app.css?v=47">`;
 }
 
 function themeBootstrap() {
@@ -447,13 +448,97 @@ function applyIndexSeo(html, req) {
   return next.replace(/<head[^>]*>/i, (match) => `${match}\n  ${seoTags}`);
 }
 
-function renderIndexPage(req) {
-  const fs = require('fs');
-  let html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+const INDEX_ROUTES = new Set(['', 'projects', 'posts', 'about', 'contact', 'privacy', 'terms', 'editor', 'akashi', 'index.html']);
+let indexTemplateCache = null;
+
+function indexTemplate() {
+  if (indexTemplateCache && process.env.NODE_ENV === 'production') return indexTemplateCache;
+  indexTemplateCache = require('fs').readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+  return indexTemplateCache;
+}
+
+function indexRouteName(req) {
+  const name = String(req.path || '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (name === '' || name === 'akashi' || name === 'index.html') return 'home';
+  return INDEX_ROUTES.has(name) ? name : '';
+}
+
+function fillElement(html, id, inner) {
+  const pattern = new RegExp(`(<(section|div|article)\\b[^>]*\\bid="${id}"[^>]*>)(</\\2>)`);
+  return html.replace(pattern, (_m, open, _tag, close) => `${open}${inner}${close}`);
+}
+
+function setElementText(html, id, text) {
+  if (!text) return html;
+  const pattern = new RegExp(`(<(p|h1)\\b[^>]*\\bid="${id}"[^>]*>)[\\s\\S]*?(</\\2>)`);
+  return html.replace(pattern, (_m, open, _tag, close) => `${open}${escHtml(text)}${close}`);
+}
+
+function activateIndexRoute(html, route) {
+  if (route === 'home') return html;
+  let next = html.replace('class="route-page active" data-page="home"', 'class="route-page" data-page="home"');
+  next = next.replace(`class="route-page" data-page="${route}"`, `class="route-page active" data-page="${route}"`);
+  next = next.replace('class="nav-link active" data-route="home"', 'class="nav-link" data-route="home"');
+  next = next.replace(`class="nav-link" data-route="${route}"`, `class="nav-link active" data-route="${route}" aria-current="page"`);
+  return next;
+}
+
+async function pageContentForSsr(slug) {
+  const base = (PAGE_DEFAULTS.ko && PAGE_DEFAULTS.ko[slug]) || {};
+  let row = null;
+  try {
+    const page = await store.getPage(slug, 'ko');
+    row = page && page.content && typeof page.content === 'object' ? page.content : null;
+  } catch (_) { row = null; }
+  const merged = { ...base, ...(row || {}) };
+  merged.blocks = Array.isArray(row && row.blocks) ? row.blocks : (Array.isArray(base.blocks) ? base.blocks : []);
+  return merged;
+}
+
+function itemListJsonLd(origin, name, url, items) {
+  const data = {
+    '@context':'https://schema.org',
+    '@type':'CollectionPage',
+    name,
+    url,
+    mainEntity:{
+      '@type':'ItemList',
+      itemListElement:items.slice(0, 50).map((item, index) => ({ '@type':'ListItem', position:index + 1, url:`${origin}/project/${encodeURIComponent(String(item.id))}`, name:item.title || '' }))
+    }
+  };
+  return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
+}
+
+async function renderIndexPage(req) {
+  let html = indexTemplate();
   if (!allowedAdsenseForIndex(req)) {
     html = html.replace(/\n?\s*<script async src="https:\/\/pagead2\.googlesyndication\.com\/pagead\/js\/adsbygoogle\.js\?client=[^"\n]+" crossorigin="anonymous"><\/script>/i, '');
   }
-  return applyIndexSeo(html, req);
+  html = applyIndexSeo(html, req);
+  const route = indexRouteName(req) || 'home';
+  html = activateIndexRoute(html, route);
+  if (!['home', 'projects', 'posts', 'about'].includes(route)) return html;
+
+  // Server-rendered fallback content: visible before app.js loads and readable by crawlers.
+  // app.js replaces these containers with the interactive cards once data loads.
+  const origin = siteOrigin(req);
+  if (route === 'about') {
+    const about = await pageContentForSsr('about');
+    html = setElementText(html, 'aboutTitle', cleanText(about.title, 200));
+    html = setElementText(html, 'aboutBody', cleanText(about.body, 8000));
+    const blocks = (about.blocks || []).filter(b => b && (b.title || b.text)).map((b, i) => `<article class="page-panel page-mini-card"><span class="page-mini-icon" aria-hidden="true">${['◇','▧','✦','◎'][i] || '✦'}</span><h2>${escHtml(cleanText(b.title, 160))}</h2><p>${escHtml(cleanText(b.text, 8000))}</p></article>`).join('');
+    return fillElement(html, 'aboutBlocks', blocks);
+  }
+  const rows = await safePublicArtifactRows();
+  const posts = rows.filter(isPostArtifact);
+  const projects = rows.filter(item => !isPostArtifact(item));
+  if (route === 'home') return fillElement(html, 'featuredGrid', ssrListHtml(projects.slice(0, 6)));
+  if (route === 'projects') {
+    html = fillElement(html, 'grid', ssrListHtml(projects, '아직 공개된 프로젝트가 없습니다.'));
+    return html.replace('</head>', () => `${itemListJsonLd(origin, '프로젝트 갤러리 · ERBELLO', `${origin}/projects`, projects)}\n</head>`);
+  }
+  html = fillElement(html, 'postsGrid', ssrListHtml(posts, '아직 공개된 포스트가 없습니다.'));
+  return html.replace('</head>', () => `${itemListJsonLd(origin, '포스트 아카이브 · ERBELLO', `${origin}/posts`, posts)}\n</head>`);
 }
 
 function isZipBundle(code) {
@@ -803,8 +888,8 @@ app.get('/vendor/jszip.min.js', (_req, res) => {
   }
 });
 app.get('/index.html', (req, res) => {
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(renderIndexPage(req));
+  const query = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+  res.redirect(301, `/${query}`);
 });
 app.get('/tarot-entry/admin-config.js', (_req, res) => {
   res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
@@ -1352,7 +1437,7 @@ function renderPrivateLockPage(artifact) {
 }
 
 
-function renderProjectDetailPage(req, artifact) {
+function renderProjectDetailPage(req, artifact, rows = []) {
   const title = artifact.title || 'Untitled project';
   const isPost = isPostArtifact(artifact);
   const desc = artifact.description || (isPost ? 'ERBELLO가 작성한 포스트입니다.' : 'ERBELLO에 보관된 프로젝트입니다.');
@@ -1374,18 +1459,47 @@ function renderProjectDetailPage(req, artifact) {
   const tarotEntryUrl = !isPost && detailMeta.tarot_public_only ? cleanProjectActionUrl(detailMeta.tarot_entry_url) : '';
   const tarotButtonLabel = cleanText(detailMeta.tarot_button_label, 40) || '참여 페이지 열기';
   const tarotNotice = cleanText(detailMeta.tarot_notice, 500);
+  const author = { '@type':'Person', name:'ERBELLO', url:`${origin}/about` };
+  const structuredImage = gallery[0] && !gallery[0].startsWith('data:') ? new URL(gallery[0], origin).href : undefined;
   const structured = {
     '@context':'https://schema.org',
-    '@type':'CreativeWork',
-    name:title,
-    description:plainText(summaryPlain || desc, 500),
-    url:projectUrl,
-    dateModified:artifact.updated_at || artifact.created_at || undefined,
-    keywords:tags.join(', '),
-    image:gallery[0] && !gallery[0].startsWith('data:') ? new URL(gallery[0], origin).href : undefined
+    '@graph':[
+      {
+        '@type':isPost ? 'BlogPosting' : 'CreativeWork',
+        '@id':`${projectUrl}#main`,
+        [isPost ? 'headline' : 'name']:title,
+        description:plainText(summaryPlain || desc, 500),
+        url:projectUrl,
+        mainEntityOfPage:projectUrl,
+        datePublished:fmtIsoDate(artifact.created_at || artifact.updated_at) || undefined,
+        dateModified:fmtIsoDate(artifact.updated_at || artifact.created_at) || undefined,
+        author,
+        publisher:{ '@type':'Organization', name:'ERBELLO', logo:{ '@type':'ImageObject', url:`${origin}/assets/illust/erbello-typo5.png` } },
+        inLanguage:'ko',
+        keywords:tags.join(', ') || undefined,
+        image:structuredImage
+      },
+      {
+        '@type':'BreadcrumbList',
+        itemListElement:[
+          { '@type':'ListItem', position:1, name:'홈', item:`${origin}/` },
+          { '@type':'ListItem', position:2, name:isPost ? '포스트' : '프로젝트', item:`${origin}${isPost ? '/posts' : '/projects'}` },
+          { '@type':'ListItem', position:3, name:title, item:projectUrl }
+        ]
+      }
+    ]
   };
   const tagHtml = tags.map(tag => `<span>${escHtml(tag)}</span>`).join('');
-  const galleryHtml = gallery.length ? `<div class="detail-gallery">${gallery.map(src => `<img src="${escAttr(src)}" alt="" loading="lazy">`).join('')}</div>` : '';
+  const galleryHtml = gallery.length ? `<div class="detail-gallery">${gallery.map((src, index) => `<img src="${escAttr(src)}" alt="${escAttr(`${title} 이미지 ${index + 1}`)}" loading="lazy" decoding="async">`).join('')}</div>` : '';
+  const related = relatedArtifacts(artifact, rows);
+  const { newer, older } = adjacentPosts(artifact, rows);
+  const pagerHtml = (newer || older)
+    ? `<nav class="detail-pager" aria-label="이전 글과 다음 글">${older ? `<a class="detail-pager-link prev" href="/project/${encodeURIComponent(String(older.id))}"><small>← 이전 글</small><strong>${escHtml(older.title || '')}</strong></a>` : '<span></span>'}${newer ? `<a class="detail-pager-link next" href="/project/${encodeURIComponent(String(newer.id))}"><small>다음 글 →</small><strong>${escHtml(newer.title || '')}</strong></a>` : '<span></span>'}</nav>`
+    : '';
+  const relatedHtml = related.length
+    ? `<section class="detail-panel detail-related"><p class="section-kicker">${isPost ? 'MORE POSTS' : 'MORE PROJECTS'}</p><h2>${isPost ? '함께 읽어보면 좋은 글' : '함께 둘러보면 좋은 프로젝트'}</h2>${ssrListHtml(related)}</section>`
+    : '';
+  const published = fmtDateKo(artifact.created_at || artifact.updated_at);
   const attachmentHtml = postAttachmentData.length
     ? `<section class="detail-panel detail-attachments-panel"><p class="section-kicker">FILES</p><h2>첨부 파일 <small>${postAttachmentData.length}</small></h2><div class="detail-attachments">${postAttachmentData.map(file => {
       const downloadUrl = postAttachmentDownloadUrl(file);
@@ -1396,7 +1510,7 @@ function renderProjectDetailPage(req, artifact) {
     : '';
   const detailLength = summaryPlain.length;
   const allowDetailAds = detailLength >= 500;
-  const metaHtml = `<dl class="detail-meta"><div><dt>대표 분류</dt><dd>${escHtml(category)}</dd></div><div><dt>형식</dt><dd>${escHtml(format)}</dd></div>${updated ? `<div><dt>년월</dt><dd>${escHtml(updated)}</dd></div>` : ''}</dl>`;
+  const metaHtml = `<dl class="detail-meta"><div><dt>대표 분류</dt><dd>${escHtml(category)}</dd></div><div><dt>형식</dt><dd>${escHtml(format)}</dd></div>${published ? `<div><dt>작성일</dt><dd><time datetime="${escAttr(fmtIsoDate(artifact.created_at || artifact.updated_at))}">${escHtml(published)}</time></dd></div>` : ''}<div><dt>만든 이</dt><dd>BY. ERBELLO</dd></div></dl>`;
   const primaryAction = isPost ? '' : (tarotEntryUrl
     ? `<a class="btn primary" href="${escAttr(tarotEntryUrl)}">${escHtml(tarotButtonLabel)}</a>`
     : `<a class="btn primary" href="${escAttr(runUrl)}">프로젝트 실행하기</a>`);
@@ -1408,7 +1522,7 @@ function renderProjectDetailPage(req, artifact) {
     : isPost
     ? `<section class="detail-panel detail-guide"><p class="section-kicker">POST NOTE</p><h2>포스트 안내</h2><ul><li>이 글은 코드 실행 화면이 없는 이미지, 글, 파일 중심의 포스트입니다.</li><li>첨부 이미지가 있는 경우 글 아래 이미지 자료 영역에서 확인할 수 있습니다.</li><li>첨부 파일이 있는 경우 별도 링크로 열 수 있습니다.</li></ul></section>`
     : `<section class="detail-panel detail-guide"><p class="section-kicker">HOW TO VIEW</p><h2>이용 안내</h2><ul><li>프로젝트 실행 버튼을 누르면 실제 HTML/JSX 페이지가 열립니다.</li><li>모바일과 PC에서 보이는 방식이 다를 수 있습니다.</li><li>비밀번호가 필요한 프로젝트는 제목 외 내용이 보호됩니다.</li></ul></section>`;
-  return `<!doctype html><html lang="ko"><head>${baseHead({ title:`${title} · ERBELLO`, description:plainText(summaryPlain || desc, 160), ads:allowDetailAds, url:projectUrl, image:cover, type:'article' })}<script type="application/ld+json">${JSON.stringify(structured).replace(/</g, '\\u003c')}</script></head><body data-scheme="white" data-color="pixel" data-theme="white-pixel" class="detail-document">${themeBootstrap()}<div class="site-bg" aria-hidden="true"><span class="grid-glow glow-a"></span><span class="grid-glow glow-b"></span></div><main class="detail-shell"><a class="detail-brand" href="/"><img src="/assets/illust/erbello-typo5.png" alt="ERBELLO"><span>Project Gallery</span></a><section class="detail-hero"><div><p class="detail-kicker">${isPost ? 'POST DETAIL' : 'PROJECT DETAIL'}</p><h1>${escHtml(title)}</h1><p class="detail-desc">${escHtml(desc)}</p>${metaHtml}<div class="detail-tags">${tagHtml}</div><div class="detail-actions">${primaryAction}<a class="btn" href="${escAttr(listUrl)}">${escHtml(listLabel)}</a></div></div><aside class="detail-cover detail-cover-note"><span class="detail-cover-sticker">✦</span><strong>${escHtml(isPost ? 'POST' : category)}</strong><small>${updated ? escHtml(updated) : 'ERBELLO'}</small></aside></section><section class="detail-panel"><p class="section-kicker">${isPost ? 'POST BODY' : 'ABOUT THIS PROJECT'}</p><h2>${isPost ? '포스트 본문' : '프로젝트 소개'}</h2><div class="detail-text ${isPost ? 'post-rich-body' : ''}">${bodyHtml}</div></section>${galleryHtml ? `<section class="detail-panel detail-gallery-panel"><p class="section-kicker">GALLERY</p><h2>이미지 자료</h2>${galleryHtml}</section>` : ''}${attachmentHtml}${guide}<footer class="detail-footer"><span>© ERBELLO</span><a href="/privacy">개인정보처리방침</a><a href="/terms">이용약관</a></footer></main></body></html>`;
+  return `<!doctype html><html lang="ko"><head>${baseHead({ title:`${title} · ERBELLO`, description:plainText(summaryPlain || desc, 160), ads:allowDetailAds, url:projectUrl, image:cover, type:'article' })}<script type="application/ld+json">${JSON.stringify(structured).replace(/</g, '\\u003c')}</script></head><body data-scheme="white" data-color="pixel" data-theme="white-pixel" class="detail-document">${themeBootstrap()}<div class="site-bg" aria-hidden="true"><span class="grid-glow glow-a"></span><span class="grid-glow glow-b"></span></div><main class="detail-shell">${siteHeaderHtml(isPost ? 'posts' : 'projects')}<nav class="detail-breadcrumb" aria-label="현재 위치"><a href="/">홈</a><span aria-hidden="true">/</span><a href="${escAttr(listUrl)}">${isPost ? '포스트' : '프로젝트'}</a></nav><section class="detail-hero"><div><p class="detail-kicker">${isPost ? 'POST DETAIL' : 'PROJECT DETAIL'}</p><h1>${escHtml(title)}</h1><p class="detail-desc">${escHtml(desc)}</p>${metaHtml}<div class="detail-tags">${tagHtml}</div><div class="detail-actions">${primaryAction}<a class="btn" href="${escAttr(listUrl)}">${escHtml(listLabel)}</a></div></div><aside class="detail-cover detail-cover-note"><span class="detail-cover-sticker">✦</span><strong>${escHtml(isPost ? 'POST' : category)}</strong><small>${updated ? escHtml(updated) : 'ERBELLO'}</small></aside></section><section class="detail-panel"><p class="section-kicker">${isPost ? 'POST BODY' : 'ABOUT THIS PROJECT'}</p><h2>${isPost ? '포스트 본문' : '프로젝트 소개'}</h2><div class="detail-text ${isPost ? 'post-rich-body' : ''}">${bodyHtml}</div></section>${galleryHtml ? `<section class="detail-panel detail-gallery-panel"><p class="section-kicker">GALLERY</p><h2>이미지 자료</h2>${galleryHtml}</section>` : ''}${attachmentHtml}${guide}${pagerHtml}${relatedHtml}${siteFooterHtml()}</main></body></html>`;
 }
 
 function renderPrivateProjectDetailPage(req, artifact) {
@@ -1423,17 +1537,7 @@ function renderPrivateProjectDetailPage(req, artifact) {
 
 async function renderPolicyPage(req, kind = 'privacy') {
   const isTerms = kind === 'terms';
-  const fallbackTitle = isTerms ? '이용약관' : '개인정보처리방침';
-  const fallbackSubtitle = isTerms ? 'ERBELLO 이용에 관한 기본 안내입니다.' : 'ERBELLO가 사용하는 정보와 광고/쿠키에 관한 안내입니다.';
-  const fallbackCards = isTerms ? [
-    ['개인 프로젝트 갤러리', 'ERBELLO는 HTML, JSX, ZIP 기반의 개인 프로젝트를 정리하고 공유하기 위한 갤러리입니다.'],
-    ['콘텐츠 이용', '등록된 프로젝트의 저작권과 책임은 각 프로젝트 작성자에게 있으며, 무단 복제나 재배포는 권장하지 않습니다.'],
-    ['서비스 변경', '사이트 구조, 프로젝트, 링크, 기능은 운영 상황에 따라 수정되거나 삭제될 수 있습니다.']
-  ] : [
-    ['수집하는 정보', '프로젝트 조회수, 기본 접속 기록, 연락처 링크 이용처럼 사이트 운영에 필요한 최소 정보가 사용될 수 있습니다.'],
-    ['광고와 쿠키', 'Google AdSense가 광고 제공, 빈도 제한, 통계 측정을 위해 쿠키나 유사 기술을 사용할 수 있습니다.'],
-    ['문의', '개인정보나 사이트 이용 관련 문의는 연락처 페이지에 등록된 링크를 통해 보낼 수 있습니다.']
-  ];
+  const defaults = (PAGE_DEFAULTS.ko && PAGE_DEFAULTS.ko[kind]) || { title:isTerms ? '이용약관' : '개인정보처리방침', body:'', blocks:[] };
   let content = null;
   try {
     const page = await store.getPage(kind, 'ko');
@@ -1441,16 +1545,142 @@ async function renderPolicyPage(req, kind = 'privacy') {
   } catch (_) {
     content = null;
   }
-  const title = cleanText(content && content.title, 200) || fallbackTitle;
-  const subtitle = cleanText(content && content.body, 1200) || fallbackSubtitle;
-  const eyebrow = cleanText(content && content.eyebrow, 120) || 'ERBELLO POLICY';
-  const blocks = Array.isArray(content && content.blocks) && content.blocks.length
-    ? content.blocks.map(block => [cleanText(block && block.title, 120), cleanText(block && block.text, 500)]).filter(([h, p]) => h || p)
-    : fallbackCards;
+  // Text saved in the admin page editor wins; otherwise use the shared full defaults.
+  const title = cleanText(content && content.title, 200) || defaults.title;
+  const body = cleanText(content && content.body, 8000) || defaults.body || '';
+  const eyebrow = cleanText(content && content.eyebrow, 120) || (isTerms ? 'TERMS' : 'PRIVACY');
+  const sourceBlocks = Array.isArray(content && content.blocks) && content.blocks.length ? content.blocks : (defaults.blocks || []);
+  const blocks = sourceBlocks.map(block => [cleanText(block && block.title, 160), cleanText(block && block.text, 8000)]).filter(([h, p]) => h || p);
   const origin = siteOrigin(req);
   const url = `${origin}/${isTerms ? 'terms' : 'privacy'}`;
   const isAdmin = String(req.query && req.query.admin || '') === '1';
-  return `<!doctype html><html lang="ko"><head>${baseHead({ title:`${title} · ERBELLO`, description:plainText(subtitle, 160), ads:!isAdmin, robots:isAdmin ? 'noindex,nofollow' : 'index,follow', url })}</head><body data-scheme="white" data-color="pixel" class="detail-document">${themeBootstrap()}<main class="detail-shell"><a class="detail-brand" href="/"><img src="/assets/illust/erbello-typo5.png" alt="ERBELLO"><span>Project Gallery</span></a><section class="detail-panel"><p class="detail-kicker">${escHtml(eyebrow)}</p><h1>${escHtml(title)}</h1><p class="detail-desc">${escHtml(subtitle)}</p></section><section class="detail-policy-grid">${blocks.map(([h,p]) => `<article class="page-panel page-mini-card"><span class="page-mini-icon" aria-hidden="true">▣</span><h2>${escHtml(h)}</h2><p>${escHtml(p)}</p></article>`).join('')}</section><footer class="detail-footer"><span>© ERBELLO</span><a href="/">홈</a><a href="/contact">연락처</a></footer></main></body></html>`;
+  const toc = blocks.length > 1 ? `<nav class="policy-toc" aria-label="목차"><strong>목차</strong><ol>${blocks.map(([h], i) => `<li><a href="#section-${i + 1}">${escHtml(h || `${i + 1}`)}</a></li>`).join('')}</ol></nav>` : '';
+  const sections = blocks.map(([h, p], i) => `<section class="detail-panel policy-section" id="section-${i + 1}"><h2><span class="policy-num">${String(i + 1).padStart(2, '0')}</span>${escHtml(h)}</h2><div class="detail-text">${paragraphsHtml(p)}</div></section>`).join('');
+  return `<!doctype html><html lang="ko"><head>${baseHead({ title:`${title} · ERBELLO`, description:plainText(body, 160), ads:!isAdmin, robots:isAdmin ? 'noindex,nofollow' : 'index,follow', url })}</head><body data-scheme="white" data-color="pixel" class="detail-document">${themeBootstrap()}<main class="detail-shell">${siteHeaderHtml('')}<section class="detail-panel"><p class="detail-kicker">${escHtml(eyebrow)}</p><h1>${escHtml(title)}</h1><div class="detail-desc policy-intro">${paragraphsHtml(body)}</div>${toc}</section>${sections}${siteFooterHtml()}</main></body></html>`;
+}
+
+/* ---------- v47: shared SSR navigation, footer, public list cache ---------- */
+const SITE_NAV_ITEMS = [
+  ['home', '/', '홈'],
+  ['projects', '/projects', '프로젝트'],
+  ['posts', '/posts', '포스트'],
+  ['about', '/about', '소개'],
+  ['contact', '/contact', '연락처']
+];
+const CATEGORY_LABELS_KO = { tool:'도구', game:'게임', daily:'일상', study:'공부', cooking:'요리', fandom:'팬덤', design:'디자인', chart:'차트', experiment:'실험', other:'기타' };
+const PUBLIC_LIST_TTL_MS = 60 * 1000;
+let publicListCache = { at:0, rows:null };
+
+// Any create/update/delete through the store clears the cached public list.
+for (const method of ['createArtifact', 'updateArtifact', 'deleteArtifact']) {
+  const original = store[method];
+  if (typeof original !== 'function') continue;
+  store[method] = async (...args) => {
+    const result = await original.apply(store, args);
+    publicListCache = { at:0, rows:null };
+    return result;
+  };
+}
+
+function isPublicListedArtifact(item) {
+  return item && !item.is_private && !isDraftArtifact(item) && String(item.status || 'public').toLowerCase() !== 'private' && !isScheduledFutureArtifact(item);
+}
+
+function artifactTime(item) {
+  const t = new Date(item && (item.created_at || item.updated_at) || 0).getTime();
+  return Number.isNaN(t) ? 0 : t;
+}
+
+async function publicArtifactRows() {
+  if (publicListCache.rows && Date.now() - publicListCache.at < PUBLIC_LIST_TTL_MS) return publicListCache.rows;
+  const rows = await store.listArtifacts({ includePrivateDetails:false });
+  const visible = (rows || []).filter(isPublicListedArtifact).sort((a, b) => artifactTime(b) - artifactTime(a));
+  publicListCache = { at:Date.now(), rows:visible };
+  return visible;
+}
+
+async function safePublicArtifactRows() {
+  try { return await publicArtifactRows(); }
+  catch (error) {
+    console.warn('Public list for SSR failed:', error && error.message ? error.message : error);
+    return [];
+  }
+}
+
+function categoryLabelKo(type) {
+  const key = String(type || 'other').toLowerCase();
+  return CATEGORY_LABELS_KO[key] || type || '기타';
+}
+
+function fmtDateKo(value) {
+  const d = new Date(value || '');
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function linkifyEscapedText(text) {
+  const escaped = escHtml(text);
+  return escaped.replace(/\b(https?:\/\/[^\s<>()"']+[^\s<>()"'.,，。）])|\b(www\.[a-z0-9-]+\.[a-z]{2,}(?:\/[^\s<>()"']*[^\s<>()"'.,，。）])?)/gi, (match) => {
+    const href = /^https?:\/\//i.test(match) ? match : `https://${match}`;
+    return `<a href="${escAttr(href)}" target="_blank" rel="noopener noreferrer nofollow">${match}</a>`;
+  });
+}
+
+function paragraphsHtml(text) {
+  return String(text || '').split(/\n{2,}/).map(part => part.trim()).filter(Boolean)
+    .map(part => `<p>${linkifyEscapedText(part).replace(/\n/g, '<br>')}</p>`).join('');
+}
+
+function siteNavHtml(active = '') {
+  return `<nav class="ssr-nav" aria-label="사이트 메뉴">${SITE_NAV_ITEMS.map(([key, href, label]) => `<a href="${href}"${key === active ? ' aria-current="page" class="active"' : ''}>${escHtml(label)}</a>`).join('')}</nav>`;
+}
+
+function siteHeaderHtml(active = '') {
+  return `<header class="ssr-header"><a class="detail-brand" href="/"><img src="/assets/illust/erbello-typo5.png" alt="ERBELLO" width="220" height="44"><span>Project Gallery</span></a>${siteNavHtml(active)}</header>`;
+}
+
+function siteFooterHtml() {
+  const year = new Date().getFullYear();
+  return `<footer class="detail-footer"><span>© ${year} ERBELLO</span><a href="/about">소개</a><a href="/contact">연락처</a><a href="/privacy">개인정보처리방침</a><a href="/terms">이용약관</a><span class="ssr-byline">BY. ERBELLO</span></footer>`;
+}
+
+function ssrItemHtml(item) {
+  const isPost = isPostArtifact(item);
+  const summary = plainText(item.description || splitPostContent(item.detail_text || '').body, 140);
+  const date = fmtDateKo(item.created_at || item.updated_at);
+  return `<a class="ssr-item" href="/project/${encodeURIComponent(String(item.id))}"><span class="ssr-item-kind">${isPost ? 'POST' : escHtml(categoryLabelKo(item.type))}</span><strong>${escHtml(item.title || 'Untitled')}</strong>${summary ? `<span class="ssr-item-desc">${escHtml(summary)}</span>` : ''}${date ? `<small>${escHtml(date)}</small>` : ''}</a>`;
+}
+
+function ssrListHtml(items, emptyText = '') {
+  if (!items.length) return emptyText ? `<p class="ssr-empty">${escHtml(emptyText)}</p>` : '';
+  return `<div class="ssr-list">${items.map(ssrItemHtml).join('')}</div>`;
+}
+
+function relatedArtifacts(artifact, rows, limit = 4) {
+  const isPost = isPostArtifact(artifact);
+  const id = String(artifact.id);
+  const sameKind = rows.filter(item => String(item.id) !== id && isPostArtifact(item) === isPost);
+  const type = String(artifact.type || '').toLowerCase();
+  const tags = new Set(tagList(artifact).map(t => t.toLowerCase()));
+  const score = (item) => (String(item.type || '').toLowerCase() === type ? 2 : 0) + tagList(item).filter(t => tags.has(t.toLowerCase())).length;
+  return sameKind
+    .map((item, index) => ({ item, index, s:score(item) }))
+    .sort((a, b) => b.s - a.s || a.index - b.index)
+    .slice(0, limit)
+    .map(entry => entry.item);
+}
+
+function adjacentPosts(artifact, rows) {
+  if (!isPostArtifact(artifact)) return { newer:null, older:null };
+  const posts = rows.filter(isPostArtifact);
+  const index = posts.findIndex(item => String(item.id) === String(artifact.id));
+  if (index < 0) return { newer:null, older:null };
+  return { newer:posts[index - 1] || null, older:posts[index + 1] || null };
+}
+
+function renderNotFoundPage(req) {
+  const origin = siteOrigin(req);
+  return `<!doctype html><html lang="ko"><head>${baseHead({ title:'페이지를 찾을 수 없습니다 · ERBELLO', description:'요청한 페이지가 없거나 주소가 바뀌었습니다.', ads:false, robots:'noindex,nofollow', url:`${origin}/` })}</head><body data-scheme="white" data-color="pixel" class="detail-document">${themeBootstrap()}<main class="detail-shell">${siteHeaderHtml('')}<section class="detail-panel"><p class="detail-kicker">ERBELLO / 404</p><h1>페이지를 찾을 수 없습니다.</h1><p>주소가 바뀌었거나 삭제된 페이지입니다. 아래 메뉴에서 원하는 곳으로 이동해주세요.</p><div class="detail-actions"><a class="btn primary" href="/">홈으로</a><a class="btn" href="/projects">프로젝트 보기</a><a class="btn" href="/posts">포스트 보기</a></div></section>${siteFooterHtml()}</main></body></html>`;
 }
 
 function checkAdmin(req, res, next) {
@@ -2869,7 +3099,7 @@ app.get('/project/:id', async (req, res) => {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       return res.send(renderPrivateProjectDetailPage(req, artifact));
     }
-    res.send(renderProjectDetailPage(req, artifact));
+    res.send(renderProjectDetailPage(req, artifact, await safePublicArtifactRows()));
   } catch (error) {
     return sendHtmlStoreFailure(req, res, error, { label:'Project detail' });
   }
@@ -2998,9 +3228,18 @@ app.get('/run/:id', async (req, res) => {
   }
 });
 
-app.get('*', (req, res) => {
+app.get('*', async (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(renderIndexPage(req));
+  if (!indexRouteName(req)) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    return res.status(404).send(renderNotFoundPage(req));
+  }
+  try {
+    res.send(await renderIndexPage(req));
+  } catch (error) {
+    console.error('Index render failed:', error && error.message ? error.message : error);
+    res.send(applyIndexSeo(indexTemplate(), req));
+  }
 });
 
 const PORT = Number(process.env.PORT || 3000);
